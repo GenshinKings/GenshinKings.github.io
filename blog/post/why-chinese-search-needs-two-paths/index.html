@@ -1,60 +1,75 @@
-<!DOCTYPE html><html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>为什么中文搜索需要两条路 · GenshinKing</title><meta name="description" content="SQLite 自带的两种分词器都处理不了两字中文查询，所以按查询词长切换通路。"><link rel="canonical" href="https://genshinkings.github.io/blog/post/why-chinese-search-needs-two-paths/"><meta property="og:title" content="为什么中文搜索需要两条路 · GenshinKing"><meta property="og:description" content="SQLite 自带的两种分词器都处理不了两字中文查询，所以按查询词长切换通路。"><meta property="og:type" content="website"><link rel="alternate" type="application/rss+xml" title="GenshinKing" href="/blog/rss.xml"><link rel="stylesheet" href="/blog/_astro/Base.D7ca753a.css"></head><body><header class="site-head"><div class="wrap"><a class="site-name" href="/blog/">GenshinKing</a><nav class="site-nav"><a href="/blog/">文章</a><a href="/blog/reading/">阅读</a><a href="/blog/watching/">观影</a></nav></div></header><main class="wrap"><article><header class="article-head"><h1 class="article-title">为什么中文搜索需要两条路</h1><div class="article-meta"><time datetime="2026-12-05">2026 年 12 月 5 日</time><span>2 分钟阅读</span><span class="tags"><span class="tag">工程</span><span class="tag">SQLite</span></span></div></header><nav class="toc"><div class="toc-title">目录</div><ol><li class="d2"><a href="#第一个坑unicode61-把连续汉字当成一个词">第一个坑：unicode61 把连续汉字当成一个词</a></li><li class="d2"><a href="#第二个坑trigram-只认三字以上">第二个坑：trigram 只认三字以上</a></li><li class="d2"><a href="#所以按词长分流">所以按词长分流</a></li><li class="d2"><a href="#这样做的代价">这样做的代价</a></li></ol></nav><!--
+<!DOCTYPE html><html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>为什么中文搜索需要两条路 · GenshinKing</title><meta name="description" content="SQLite 自带的两种分词器都不适合中文：一个把整句当一个词，一个要求至少三个字，所以查询得走两条通路。"><link rel="canonical" href="https://genshinkings.github.io/blog/post/why-chinese-search-needs-two-paths/"><meta property="og:title" content="为什么中文搜索需要两条路 · GenshinKing"><meta property="og:description" content="SQLite 自带的两种分词器都不适合中文：一个把整句当一个词，一个要求至少三个字，所以查询得走两条通路。"><meta property="og:type" content="website"><link rel="alternate" type="application/rss+xml" title="GenshinKing" href="/blog/rss.xml"><link rel="stylesheet" href="/blog/_astro/Base.R3h2O-vy.css"></head><body><header class="site-head"><div class="wrap"><a class="site-name" href="/blog/">GenshinKing</a><nav class="site-nav"><a href="/blog/">文章</a><a href="/blog/reading/">阅读</a><a href="/blog/watching/">观影</a></nav></div></header><main class="wrap"><article><header class="article-head"><h1 class="article-title">为什么中文搜索需要两条路</h1><div class="article-meta"><time datetime="2026-12-05">2026 年 12 月 5 日</time><span>3 分钟阅读</span><span class="tags"><span class="tag">搜索</span><span class="tag">SQLite</span></span></div></header><nav class="toc"><div class="toc-title">目录</div><ol><li class="d2"><a href="#第一次踩坑unicode61-根本不切中文">第一次踩坑：unicode61 根本不切中文</a></li><li class="d2"><a href="#第二个坑trigram-只认三个字">第二个坑：trigram 只认三个字</a></li><li class="d2"><a href="#于是按词长分流">于是按词长分流</a></li><li class="d2"><a href="#这两条路的代价">这两条路的代价</a></li><li class="d2"><a href="#结论">结论</a></li></ol></nav><!--
       HTML 是导出时用 packages/markdown 渲染好的，这里直接注入。
       站点不再跑一遍 Markdown，所以"本地预览"与"线上文章"字形一致。
-    --><div class="markdown-body"><h1 id="为什么中文搜索需要两条路">为什么中文搜索需要两条路</h1>
-<p>给本地工作台做全文检索时，我以为把中文丢进 <strong>FTS5</strong> 就完事了。实测下来，
-SQLite 自带的两种分词器都处理不好中文，最后只能按查询词长走两条路。</p>
-<h2 id="第一个坑unicode61-把连续汉字当成一个词">第一个坑：unicode61 把连续汉字当成一个词</h2>
-<p><code>unicode61</code> 是最常用的分词器。它对英文按空格和标点切分，工作得很好：</p>
-<pre class="shiki github-light" style="background-color:#fff;color:#24292e" tabindex="0"><code><span class="line"><span style="color:#D73A49">CREATE</span><span style="color:#24292E"> VIRTUAL </span><span style="color:#D73A49">TABLE</span><span style="color:#24292E"> note_fts </span><span style="color:#D73A49">USING</span><span style="color:#24292E"> fts5(body, tokenize</span><span style="color:#D73A49">=</span><span style="color:#032F62">'unicode61'</span><span style="color:#24292E">);</span></span></code></pre>
-<p>但中文没有空格。<code>unicode61</code> 会把一整段连续汉字当成<strong>一个 token</strong>。
-于是建了索引也白建：</p>
+    --><div class="markdown-body"><p>做本地工作台的全文件搜索时，我原以为把正文丢进 <strong>FTS5</strong> 就完事了。实测之后才发现，
+SQLite 自带的两种分词器对中文都不成立，只能按查询词的长度走两条路。</p>
+<h2 id="第一次踩坑unicode61-根本不切中文">第一次踩坑：unicode61 根本不切中文</h2>
+<p><code>unicode61</code> 是最常用的分词器，它按空格和标点分词，处理英文很合适：</p>
+<pre class="shiki shiki-themes github-light github-dark" style="--shiki-light:#24292e;--shiki-dark:#e1e4e8;--shiki-light-bg:#fff;--shiki-dark-bg:#24292e" tabindex="0"><code><span class="line"><span style="--shiki-light:#D73A49;--shiki-dark:#F97583">CREATE</span><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8"> VIRTUAL </span><span style="--shiki-light:#D73A49;--shiki-dark:#F97583">TABLE</span><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8"> note_fts </span><span style="--shiki-light:#D73A49;--shiki-dark:#F97583">USING</span><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8"> fts5(body, tokenize</span><span style="--shiki-light:#D73A49;--shiki-dark:#F97583">=</span><span style="--shiki-light:#032F62;--shiki-dark:#9ECBFF">'unicode61'</span><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8">);</span></span></code></pre>
+<p>但中文句子没有空格，<code>unicode61</code> 会把一整句连续汉字当成 <strong>一个 token</strong>，
+既检不出词，也搜不到短语。</p>
 <table>
 <thead>
 <tr>
-<th>正文</th>
+<th>笔记内容</th>
 <th>查询</th>
 <th>结果</th>
 </tr>
 </thead>
 <tbody>
 <tr>
-<td>向量检索很有用</td>
+<td>向量检索与复习卡片</td>
 <td>检索</td>
-<td>❌ 查不到</td>
+<td>查不到</td>
 </tr>
 <tr>
-<td>向量检索很有用</td>
-<td>向量检索</td>
-<td>✅ 查到</td>
+<td>向量检索与复习卡片</td>
+<td>向量检索与复习卡片</td>
+<td>能查到</td>
 </tr>
 </tbody>
 </table>
-<p>因为「检索」不是索引里的任何一个 token，它只是 <code>向量检索很有用</code> 这个长 token 的一部分。</p>
-<h2 id="第二个坑trigram-只认三字以上">第二个坑：trigram 只认三字以上</h2>
+<p>因为整句只是「向量检索与复习卡片」这一个 token，只有整句完整命中才会返回。</p>
+<h2 id="第二个坑trigram-只认三个字">第二个坑：trigram 只认三个字</h2>
 <p>那就换 <code>trigram</code>——它按固定长度 3 个字符切分，天然支持子串匹配。</p>
-<pre class="shiki github-light" style="background-color:#fff;color:#24292e" tabindex="0"><code><span class="line"><span style="color:#D73A49">CREATE</span><span style="color:#24292E"> VIRTUAL </span><span style="color:#D73A49">TABLE</span><span style="color:#24292E"> note_fts </span><span style="color:#D73A49">USING</span><span style="color:#24292E"> fts5(body, tokenize</span><span style="color:#D73A49">=</span><span style="color:#032F62">'trigram'</span><span style="color:#24292E">);</span></span></code></pre>
-<p>代价是：<strong>查询词必须至少有 3 个字符</strong>。两字的「检索」在 trigram 索引里
-根本不存在对应的 token，所以必然返回空。</p>
-<h2 id="所以按词长分流">所以按词长分流</h2>
-<p>最终实现是这样的：</p>
-<span class="katex-display"><span class="katex"><span class="katex-mathml"><math xmlns="http://www.w3.org/1998/Math/MathML" display="block"><semantics><mrow><mtext>query</mtext><mo>→</mo><mrow><mo fence="true">{</mo><mtable rowspacing="0.36em" columnalign="left left" columnspacing="1em"><mtr><mtd><mstyle scriptlevel="0" displaystyle="false"><mtext>FTS5 (trigram, bm25 排序)</mtext></mstyle></mtd><mtd><mstyle scriptlevel="0" displaystyle="false"><mrow><mtext>所有词长</mtext><mo>≥</mo><mn>3</mn></mrow></mstyle></mtd></mtr><mtr><mtd><mstyle scriptlevel="0" displaystyle="false"><mtext>LIKE 子串匹配</mtext></mstyle></mtd><mtd><mstyle scriptlevel="0" displaystyle="false"><mrow><mtext>任一</mtext><mo>&#x3C;</mo><mn>3</mn></mrow></mstyle></mtd></mtr></mtable></mrow></mrow><annotation encoding="application/x-tex">\text{query} \rightarrow
+<pre class="shiki shiki-themes github-light github-dark" style="--shiki-light:#24292e;--shiki-dark:#e1e4e8;--shiki-light-bg:#fff;--shiki-dark-bg:#24292e" tabindex="0"><code><span class="line"><span style="--shiki-light:#D73A49;--shiki-dark:#F97583">CREATE</span><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8"> VIRTUAL </span><span style="--shiki-light:#D73A49;--shiki-dark:#F97583">TABLE</span><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8"> note_fts </span><span style="--shiki-light:#D73A49;--shiki-dark:#F97583">USING</span><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8"> fts5(body, tokenize</span><span style="--shiki-light:#D73A49;--shiki-dark:#F97583">=</span><span style="--shiki-light:#032F62;--shiki-dark:#9ECBFF">'trigram'</span><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8">);</span></span></code></pre>
+<p>新问题是：<strong>查询词本身必须不少于 3 个字符</strong>。两个字的「检索」凑不出一个完整的
+trigram，切不出对应的 token，所以必然返回空。</p>
+<h2 id="于是按词长分流">于是按词长分流</h2>
+<p>最终的实现是这样：</p>
+<span class="katex-display"><span class="katex"><span class="katex-mathml"><math xmlns="http://www.w3.org/1998/Math/MathML" display="block"><semantics><mrow><mtext>query</mtext><mo>→</mo><mrow><mo fence="true">{</mo><mtable rowspacing="0.36em" columnalign="left left" columnspacing="1em"><mtr><mtd><mstyle scriptlevel="0" displaystyle="false"><mtext>FTS5（trigram + bm25 排序）</mtext></mstyle></mtd><mtd><mstyle scriptlevel="0" displaystyle="false"><mrow><mtext>所有词长</mtext><mo>≥</mo><mn>3</mn></mrow></mstyle></mtd></mtr><mtr><mtd><mstyle scriptlevel="0" displaystyle="false"><mtext>LIKE 子串匹配</mtext></mstyle></mtd><mtd><mstyle scriptlevel="0" displaystyle="false"><mrow><mtext>任一词</mtext><mo>&#x3C;</mo><mn>3</mn></mrow></mstyle></mtd></mtr></mtable></mrow></mrow><annotation encoding="application/x-tex">\text{query} \rightarrow
 \begin{cases}
-\text{FTS5 (trigram, bm25 排序)} &#x26; \text{所有词长} \ge 3 \\
-\text{LIKE 子串匹配} &#x26; \text{任一} &#x3C; 3
-\end{cases}</annotation></semantics></math></span><span class="katex-html" aria-hidden="true"><span class="base"><span class="strut" style="height:0.625em;vertical-align:-0.1944em;"></span><span class="mord text"><span class="mord">query</span></span><span class="mspace" style="margin-right:0.2778em;"></span><span class="mrel">→</span><span class="mspace" style="margin-right:0.2778em;"></span></span><span class="base"><span class="strut" style="height:3em;vertical-align:-1.25em;"></span><span class="minner"><span class="mopen delimcenter" style="top:0em;"><span class="delimsizing size4">{</span></span><span class="mord"><span class="mtable"><span class="col-align-l"><span class="vlist-t vlist-t2"><span class="vlist-r"><span class="vlist" style="height:1.69em;"><span style="top:-3.69em;"><span class="pstrut" style="height:3.008em;"></span><span class="mord"><span class="mord text"><span class="mord">FTS5 (trigram, bm25 </span><span class="mord cjk_fallback">排序</span><span class="mord">)</span></span></span></span><span style="top:-2.25em;"><span class="pstrut" style="height:3.008em;"></span><span class="mord"><span class="mord text"><span class="mord">LIKE </span><span class="mord cjk_fallback">子串匹配</span></span></span></span></span><span class="vlist-s">​</span></span><span class="vlist-r"><span class="vlist" style="height:1.19em;"><span></span></span></span></span></span><span class="arraycolsep" style="width:1em;"></span><span class="col-align-l"><span class="vlist-t vlist-t2"><span class="vlist-r"><span class="vlist" style="height:1.69em;"><span style="top:-3.69em;"><span class="pstrut" style="height:3.008em;"></span><span class="mord"><span class="mord text"><span class="mord cjk_fallback">所有词长</span></span><span class="mspace" style="margin-right:0.2778em;"></span><span class="mrel">≥</span><span class="mspace" style="margin-right:0.2778em;"></span><span class="mord">3</span></span></span><span style="top:-2.25em;"><span class="pstrut" style="height:3.008em;"></span><span class="mord"><span class="mord text"><span class="mord cjk_fallback">任一</span></span><span class="mspace" style="margin-right:0.2778em;"></span><span class="mrel">&#x3C;</span><span class="mspace" style="margin-right:0.2778em;"></span><span class="mord">3</span></span></span></span><span class="vlist-s">​</span></span><span class="vlist-r"><span class="vlist" style="height:1.19em;"><span></span></span></span></span></span></span></span><span class="mclose nulldelimiter"></span></span></span></span></span></span>
-<p>用 TypeScript 写出来大概是这样：</p>
-<pre class="shiki github-light" style="background-color:#fff;color:#24292e" tabindex="0"><code><span class="line"><span style="color:#D73A49">const</span><span style="color:#005CC5"> needsLike</span><span style="color:#D73A49"> =</span><span style="color:#24292E"> tokens.</span><span style="color:#6F42C1">some</span><span style="color:#24292E">((</span><span style="color:#E36209">t</span><span style="color:#24292E">) </span><span style="color:#D73A49">=></span><span style="color:#24292E"> [</span><span style="color:#D73A49">...</span><span style="color:#24292E">t].</span><span style="color:#005CC5">length</span><span style="color:#D73A49"> &#x3C;</span><span style="color:#005CC5"> 3</span><span style="color:#24292E">);</span></span>
-<span class="line"><span style="color:#D73A49">return</span><span style="color:#24292E"> needsLike </span><span style="color:#D73A49">?</span><span style="color:#6F42C1"> searchByLike</span><span style="color:#24292E">(db, tokens) </span><span style="color:#D73A49">:</span><span style="color:#6F42C1"> searchByFts</span><span style="color:#24292E">(db, tokens);</span></span></code></pre>
-<p>判断词长要用 <code>[...t].length</code> 而不是 <code>t.length</code>：一个汉字是一个字符，
-但一个 emoji 是两个 UTF-16 码元。用 <code>t.length</code> 会把 emoji 误判成两个字。</p>
-<h2 id="这样做的代价">这样做的代价</h2>
-<p>短查询没有相关性排序。<code>LIKE</code> 只能给出「匹配/不匹配」，排序退化成按时间倒序。
-两字词搜得越多，越依赖命中位置而不是排序质量。</p>
-<p>对单用户的本地笔记库来说这是可以接受的：笔记总量在几千条量级，
-按时间倒序扫一遍的结果通常已经够用。但如果哪天真长到十万条，
-就得自己在应用层算一遍 BM25，或者引入专门的搜索引擎。</p>
-<blockquote>
-<p>结论：<strong>没有一种分词器能同时处理好中文的长查询和短查询。</strong>
-与其找「正确的分词器」，不如承认这是两条路，然后按查询形态分流。</p>
-</blockquote></div></article><nav class="pager"><span></span><span></span></nav></main><footer class="site-foot"><div class="wrap"><span>GenshinKing</span><span>构建于 2026-12-05</span></div></footer></body></html>
+\text{FTS5（trigram + bm25 排序）} &#x26; \text{所有词长} \ge 3 \\
+\text{LIKE 子串匹配} &#x26; \text{任一词} &#x3C; 3
+\end{cases}</annotation></semantics></math></span><span class="katex-html" aria-hidden="true"><span class="base"><span class="strut" style="height:0.625em;vertical-align:-0.1944em;"></span><span class="mord text"><span class="mord">query</span></span><span class="mspace" style="margin-right:0.2778em;"></span><span class="mrel">→</span><span class="mspace" style="margin-right:0.2778em;"></span></span><span class="base"><span class="strut" style="height:3em;vertical-align:-1.25em;"></span><span class="minner"><span class="mopen delimcenter" style="top:0em;"><span class="delimsizing size4">{</span></span><span class="mord"><span class="mtable"><span class="col-align-l"><span class="vlist-t vlist-t2"><span class="vlist-r"><span class="vlist" style="height:1.69em;"><span style="top:-3.69em;"><span class="pstrut" style="height:3.008em;"></span><span class="mord"><span class="mord text"><span class="mord">FTS5</span><span class="mord cjk_fallback">（</span><span class="mord">trigram + bm25 </span><span class="mord cjk_fallback">排序）</span></span></span></span><span style="top:-2.25em;"><span class="pstrut" style="height:3.008em;"></span><span class="mord"><span class="mord text"><span class="mord">LIKE </span><span class="mord cjk_fallback">子串匹配</span></span></span></span></span><span class="vlist-s">​</span></span><span class="vlist-r"><span class="vlist" style="height:1.19em;"><span></span></span></span></span></span><span class="arraycolsep" style="width:1em;"></span><span class="col-align-l"><span class="vlist-t vlist-t2"><span class="vlist-r"><span class="vlist" style="height:1.69em;"><span style="top:-3.69em;"><span class="pstrut" style="height:3.008em;"></span><span class="mord"><span class="mord text"><span class="mord cjk_fallback">所有词长</span></span><span class="mspace" style="margin-right:0.2778em;"></span><span class="mrel">≥</span><span class="mspace" style="margin-right:0.2778em;"></span><span class="mord">3</span></span></span><span style="top:-2.25em;"><span class="pstrut" style="height:3.008em;"></span><span class="mord"><span class="mord text"><span class="mord cjk_fallback">任一词</span></span><span class="mspace" style="margin-right:0.2778em;"></span><span class="mrel">&#x3C;</span><span class="mspace" style="margin-right:0.2778em;"></span><span class="mord">3</span></span></span></span><span class="vlist-s">​</span></span><span class="vlist-r"><span class="vlist" style="height:1.19em;"><span></span></span></span></span></span></span></span><span class="mclose nulldelimiter"></span></span></span></span></span></span>
+<p>用 TypeScript 写出来就是一个判断：</p>
+<pre class="shiki shiki-themes github-light github-dark" style="--shiki-light:#24292e;--shiki-dark:#e1e4e8;--shiki-light-bg:#fff;--shiki-dark-bg:#24292e" tabindex="0"><code><span class="line"><span style="--shiki-light:#D73A49;--shiki-dark:#F97583">const</span><span style="--shiki-light:#005CC5;--shiki-dark:#79B8FF"> needsLike</span><span style="--shiki-light:#D73A49;--shiki-dark:#F97583"> =</span><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8"> tokens.</span><span style="--shiki-light:#6F42C1;--shiki-dark:#B392F0">some</span><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8">((</span><span style="--shiki-light:#E36209;--shiki-dark:#FFAB70">t</span><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8">) </span><span style="--shiki-light:#D73A49;--shiki-dark:#F97583">=></span><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8"> [</span><span style="--shiki-light:#D73A49;--shiki-dark:#F97583">...</span><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8">t].</span><span style="--shiki-light:#005CC5;--shiki-dark:#79B8FF">length</span><span style="--shiki-light:#D73A49;--shiki-dark:#F97583"> &#x3C;</span><span style="--shiki-light:#005CC5;--shiki-dark:#79B8FF"> 3</span><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8">);</span></span>
+<span class="line"><span style="--shiki-light:#D73A49;--shiki-dark:#F97583">return</span><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8"> needsLike </span><span style="--shiki-light:#D73A49;--shiki-dark:#F97583">?</span><span style="--shiki-light:#6F42C1;--shiki-dark:#B392F0"> searchByLike</span><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8">(db, tokens) </span><span style="--shiki-light:#D73A49;--shiki-dark:#F97583">:</span><span style="--shiki-light:#6F42C1;--shiki-dark:#B392F0"> searchByFts</span><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8">(db, tokens);</span></span></code></pre>
+<p>判断词长要用 <code>[...t].length</code> 而不是 <code>t.length</code>：一个汉字算一个字符，
+而 emoji 是代理对，用 <code>t.length</code> 会把一个 emoji 算成两个字符。</p>
+<div class="callout" data-callout="note"><div class="callout-title"><span class="callout-icon"><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" focusable="false" aria-hidden="true" class="callout-icon-svg"><path d="M3 13l1-3 6.5-6.5 2 2L6 12l-3 1z"></path><path d="M10 4l2 2"></path></svg></span><span class="callout-title-inner">规则很简单</span></div><div class="callout-content"><p>只要有一个词的宽度小于 3，整条查询就走 <code>LIKE</code>。
+混着用两套检索引擎，结果顺序会乱，不如整条降级。</p>
+
+</div></div>
+<h2 id="这两条路的代价">这两条路的代价</h2>
+<p>短查询没有索引可用，<code>LIKE</code> 只能做「包含匹配」，帮不上排序，所以退化成了按时间倒序。
+笔记越多越慢，因为要扫全部正文。</p>
+<p>对本地笔记库来说这是可以接受的：几千条笔记、几百字一条，
+全表扫一遍通常还在几十毫秒内。但要记住这属于 <mark>用顺序扫描换正确性</mark>，
+不是可以无限扩展的方案。</p>
+<h2 id="结论">结论</h2>
+<p><mark>没有一种分词器能同时满足中文的长查询和短查询</mark>。</p>
+<p>与其硬找那个「正确的分词器」，不如承认限制，按查询形态分流。
+代价是两条代码路径要各自测一遍——这一点比性能更值得当心。</p>
+<div class="callout" data-callout="warning"><div class="callout-title"><span class="callout-icon"><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" focusable="false" aria-hidden="true" class="callout-icon-svg"><path d="M8 2.6L14.2 13H1.8z"></path><path d="M8 6.4v3.2"></path><path d="M8 11.6h.01"></path></svg></span><span class="callout-title-inner">两条路的结果格式必须一致</span></div><div class="callout-content"><p>真正麻烦的不是写两条路，而是两条路返回的字段必须完全相同，
+否则前端会看到时有时无的字段。</p>
+
+</div></div>
+<p>脚注：分词器的可用性也取决于 SQLite 的编译选项，<sup><a href="#user-content-fn-1" id="user-content-fnref-1" data-footnote-ref="" aria-describedby="footnote-label">1</a></sup> 换一台机器要重新确认。</p>
+<section data-footnotes="" class="footnotes"><h2 class="sr-only" id="footnote-label">Footnotes</h2>
+<ol>
+<li id="user-content-fn-1">
+<p>本项目用的是 Node 自带的 SQLite，<code>trigram</code> 从 3.34 开始才内置。 <a href="#user-content-fnref-1" data-footnote-backref="" aria-label="Back to reference 1" class="data-footnote-backref">↩</a></p>
+</li>
+</ol>
+</section></div></article><nav class="pager"><span></span><span></span></nav></main><footer class="site-foot"><div class="wrap"><span>GenshinKing</span><span>构建于 2026-12-05</span></div></footer></body></html>
